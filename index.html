@@ -882,71 +882,98 @@ window.exportExcel = async function(mode, specificDay='') {
     });
   }
 
-  const rows = [];
-  // Header
-  rows.push(['Ngày','Phòng 1 – Star Light (Khách)','Phòng 1 (Huỷ)','Phòng 2 – Heart Garden (Khách)','Phòng 2 (Huỷ)','Phòng 3 – Red Cherry (Khách)','Phòng 3 (Huỷ)','Tổng Khách','Tổng Huỷ']);
-
-  let grandApproved=0, grandCancelled=0;
+  // Sheet 1 — Theo Ngày (all 6 rooms)
+  const rows = [['Ngày',
+    ...ROOMS.map(r => r.label+' (Khách)'),
+    ...ROOMS.map(r => r.label+' (Huỷ)'),
+    'Tổng Khách','Tổng Huỷ','Doanh Thu Ước Tính (VNĐ)'
+  ]];
+  let grandApproved=0, grandCancelled=0, grandRevenue=0;
   const sortedDays = Object.entries(exportData).sort((a,b)=>a[0].localeCompare(b[0]));
   sortedDays.forEach(([day,rooms])=>{
-    const r1 = rooms.room1||{};
-    const r2 = rooms.room2||{};
-    const r3 = rooms.room3||{};
-    const ta = (r1.approved||0)+(r2.approved||0)+(r3.approved||0);
-    const tc = (r1.cancelled||0)+(r2.cancelled||0)+(r3.cancelled||0);
-    grandApproved+=ta; grandCancelled+=tc;
-    rows.push([day, r1.approved||0, r1.cancelled||0, r2.approved||0, r2.cancelled||0, r3.approved||0, r3.cancelled||0, ta, tc]);
+    const counts = ROOMS.map(r => (rooms[r.key]||{}).approved||0);
+    const cancels = ROOMS.map(r => (rooms[r.key]||{}).cancelled||0);
+    const ta = counts.reduce((s,v)=>s+v,0);
+    const tc = cancels.reduce((s,v)=>s+v,0);
+    const rev = ROOMS.reduce((s,r) => s + ((rooms[r.key]||{}).approved||0)*r.price, 0);
+    grandApproved+=ta; grandCancelled+=tc; grandRevenue+=rev;
+    rows.push([day, ...counts, ...cancels, ta, tc, rev]);
   });
+  rows.push(['TỔNG CỘNG', ...ROOMS.map(()=>''), ...ROOMS.map(()=>''), grandApproved, grandCancelled, grandRevenue]);
 
-  // Total row
-  rows.push(['TỔNG CỘNG','','','','','','',grandApproved,grandCancelled]);
-
-  // Weekly summary sheet
-  const weekRows = [['Tuần (Thứ 2)','Tổng Khách','Tổng Huỷ']];
+  // Sheet 2 — Theo Tuần
+  const weekRows = [['Tuần','Tổng Khách','Tổng Huỷ','Doanh Thu (VNĐ)']];
   const weeklyMap = {};
   sortedDays.forEach(([day,rooms])=>{
-    const d = new Date(day);
-    const mon = new Date(d); mon.setDate(d.getDate()-((d.getDay()+6)%7));
-    const wk = mon.toISOString().slice(0,10);
-    if(!weeklyMap[wk]) weeklyMap[wk]={approved:0,cancelled:0};
-    Object.values(rooms).forEach(s=>{weeklyMap[wk].approved+=s.approved||0;weeklyMap[wk].cancelled+=s.cancelled||0;});
+    const d=new Date(day), mon=new Date(d);
+    mon.setDate(d.getDate()-((d.getDay()+6)%7));
+    const wk=mon.toISOString().slice(0,10);
+    if(!weeklyMap[wk]) weeklyMap[wk]={approved:0,cancelled:0,revenue:0};
+    ROOMS.forEach(r=>{
+      weeklyMap[wk].approved+=(rooms[r.key]||{}).approved||0;
+      weeklyMap[wk].cancelled+=(rooms[r.key]||{}).cancelled||0;
+      weeklyMap[wk].revenue+=((rooms[r.key]||{}).approved||0)*r.price;
+    });
   });
   Object.entries(weeklyMap).sort((a,b)=>a[0].localeCompare(b[0])).forEach(([wk,s])=>{
-    weekRows.push([`Tuần ${wk}`,s.approved,s.cancelled]);
+    weekRows.push([`Tuần ${wk}`,s.approved,s.cancelled,s.revenue]);
   });
 
-  // Monthly summary sheet
-  const monthRows = [['Tháng','Tổng Khách','Tổng Huỷ']];
+  // Sheet 3 — Theo Tháng
+  const monthRows = [['Tháng','Tổng Khách','Tổng Huỷ','Doanh Thu (VNĐ)']];
   const monthlyMap = {};
   sortedDays.forEach(([day,rooms])=>{
     const mk=day.slice(0,7);
-    if(!monthlyMap[mk]) monthlyMap[mk]={approved:0,cancelled:0};
-    Object.values(rooms).forEach(s=>{monthlyMap[mk].approved+=s.approved||0;monthlyMap[mk].cancelled+=s.cancelled||0;});
+    if(!monthlyMap[mk]) monthlyMap[mk]={approved:0,cancelled:0,revenue:0};
+    ROOMS.forEach(r=>{
+      monthlyMap[mk].approved+=(rooms[r.key]||{}).approved||0;
+      monthlyMap[mk].cancelled+=(rooms[r.key]||{}).cancelled||0;
+      monthlyMap[mk].revenue+=((rooms[r.key]||{}).approved||0)*r.price;
+    });
   });
   Object.entries(monthlyMap).sort((a,b)=>a[0].localeCompare(b[0])).forEach(([mk,s])=>{
-    monthRows.push([mk,s.approved,s.cancelled]);
+    monthRows.push([mk,s.approved,s.cancelled,s.revenue]);
   });
 
   // Fetch customer details
   const custSnap = await get(ref(db, `${ROOT}/customers`));
   const custData = custSnap.val() || {};
-
-  // Filter customer days same as stats
   let custDays = Object.entries(custData).sort((a,b)=>a[0].localeCompare(b[0]));
   if(mode==='day') custDays = custDays.filter(([d])=>d===specificDay);
   else if(mode==='filtered') custDays = custDays.filter(([d])=>(!fromVal||d>=fromVal)&&(!toVal||d<=toVal));
 
-  // Customer detail sheet - approved
-  const approvedRows = [['Ngày','Số TT','Tên Khách','Số Điện Thoại','Phòng','Giờ Duyệt','Thanh Toán']];
-  const cancelledRows = [['Ngày','Số TT','Tên Khách','Số Điện Thoại','Phòng','Giờ Huỷ']];
+  // Sheet 4 — DS Khách Đã Chụp (full info)
+  const approvedRows = [['Ngày','Giờ Đặt','Giờ Duyệt','Số TT','Tên Khách','Số Điện Thoại','Phòng Đã Đặt','Hình Thức TT','Giá Phòng (VNĐ)','Tổng Tiền (VNĐ)']];
+  // Sheet 5 — DS Khách Đã Huỷ
+  const cancelledRows = [['Ngày','Giờ Đặt','Giờ Huỷ','Số TT','Tên Khách','Số Điện Thoại','Phòng','Trạng Thái']];
 
   custDays.forEach(([day, customers]) => {
     Object.values(customers).forEach(c => {
+      const payLabel = c.payment==='cash'?'Tiền mặt':c.payment==='transfer'?'Chuyển khoản':'';
       if(c.status === 'approved') {
-        const payLabel = c.payment === 'cash' ? 'Tiền mặt' : c.payment === 'transfer' ? 'Chuyển khoản' : '';
-        approvedRows.push([day, c.num>0?String(c.num).padStart(2,'0'):'–', c.name, c.phone, c.roomName, c.approvedAt||'', payLabel]);
+        approvedRows.push([
+          day,
+          c.time||'',
+          c.approvedAt||'',
+          c.num>0?String(c.num).padStart(2,'0'):'–',
+          c.name,
+          c.phone,
+          c.roomName||'',
+          payLabel,
+          c.price?c.price.toLocaleString('vi-VN'):'',
+          c.totalPrice?c.totalPrice.toLocaleString('vi-VN'):''
+        ]);
       } else {
-        cancelledRows.push([day, c.num>0?String(c.num).padStart(2,'0'):'–', c.name, c.phone, c.roomName, c.cancelledAt||'']);
+        cancelledRows.push([
+          day,
+          c.time||'',
+          c.cancelledAt||'',
+          c.num>0?String(c.num).padStart(2,'0'):'–',
+          c.name,
+          c.phone,
+          c.roomName||'',
+          c.status==='pending'?'Chưa thanh toán':'Đã thanh toán'
+        ]);
       }
     });
   });
@@ -958,8 +985,8 @@ window.exportExcel = async function(mode, specificDay='') {
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(approvedRows), 'DS Khách Đã Chụp');
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(cancelledRows), 'DS Khách Đã Huỷ');
 
-  const label = mode==='day' ? specificDay : mode==='filtered' ? `${fromVal}_${toVal}` : 'TatCa';
-  XLSX.writeFile(wb, `FilmNoir_ThongKe_${label}.xlsx`);
+  const label = mode==='day'?specificDay:mode==='filtered'?`${fromVal}_${toVal}`:'TatCa';
+  XLSX.writeFile(wb, `TheFilmer_ThongKe_${label}.xlsx`);
 };
 
 function startListening() {
