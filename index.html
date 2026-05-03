@@ -651,8 +651,10 @@ const db = getDatabase(app);
 const ROOT = 'thefilmer';
 
 const DEFAULT_ROOMS = [
-  { key:'self1',  label:'Self Booth 1', name:'Self Booth 1', type:'self',  price:100000 },
-  { key:'self2',  label:'Self Booth 2', name:'Self Booth 2', type:'self',  price:100000 },
+  { key:'self1',  label:'Self Booth 1', name:'Self Booth 1', type:'self',  price:100000,
+    packages: [ { name:'Gói 1', price:100000 }, { name:'Gói 2', price:150000 } ] },
+  { key:'self2',  label:'Self Booth 2', name:'Self Booth 2', type:'self',  price:100000,
+    packages: [ { name:'Gói 1', price:100000 }, { name:'Gói 2', price:150000 } ] },
   { key:'photo1', label:'Photobooth',   name:'Photobooth',   type:'photo', price:150000 },
   { key:'work1',  label:'Workshop 1',   name:'Workshop 1',   type:'work',  price:200000 },
   { key:'work2',  label:'Workshop 2',   name:'Workshop 2',   type:'work',  price:200000 },
@@ -996,12 +998,21 @@ function startListening() {
   onValue(ref(db, `${ROOT}/settings`), snap => {
     const s = snap.val();
     if(s && s.rooms) {
-      ROOMS = DEFAULT_ROOMS.map(r => ({
-        ...r,
-        name:  (s.rooms[r.key] && s.rooms[r.key].name)  || r.name,
-        label: (s.rooms[r.key] && s.rooms[r.key].label) || r.label,
-        price: (s.rooms[r.key] && s.rooms[r.key].price != null) ? s.rooms[r.key].price : r.price,
-      }));
+      ROOMS = DEFAULT_ROOMS.map(r => {
+        const sr = s.rooms[r.key] || {};
+        const room = {
+          ...r,
+          name:  sr.name  || r.name,
+          label: sr.label || r.label,
+          price: sr.price != null ? sr.price : r.price,
+        };
+        if(r.type === 'self') {
+          room.packages = sr.packages && sr.packages.length
+            ? sr.packages.map(p => ({ name: p.name || 'Gói', price: p.price || 0 }))
+            : (r.packages || []);
+        }
+        return room;
+      });
     } else {
       ROOMS = [...DEFAULT_ROOMS];
     }
@@ -1148,6 +1159,7 @@ function notifMsg(waitCount) {
 
 // ─── ROOM SELECT GRID ─────────────────────────────────────────────
 let selectedRooms = new Set();
+let selectedPackages = {}; // { roomKey: packageIndex }
 
 function renderRoomSelectGrid() {
   const grid = document.getElementById('room-select-grid');
@@ -1157,6 +1169,28 @@ function renderRoomSelectGrid() {
     const confirmed = room.queue.filter(e => e.status !== 'pending');
     const isClosed = room.closed;
     const isSelected = selectedRooms.has(r.key);
+    const hasPkgs = r.type === 'self' && r.packages && r.packages.length > 1;
+    const selPkg = selectedPackages[r.key] != null ? selectedPackages[r.key] : -1;
+    const displayPrice = hasPkgs
+      ? r.packages.map(p => p.price.toLocaleString('vi-VN') + 'đ').join(' / ')
+      : r.price.toLocaleString('vi-VN') + 'đ';
+
+    let pkgHtml = '';
+    if(hasPkgs && isSelected) {
+      pkgHtml = `<div style="margin-top:8px;border-top:1px solid var(--beige);padding-top:8px;" onclick="event.stopPropagation()">
+        ${r.packages.map((p, pi) => `
+          <div onclick="selectPackage('${r.key}',${pi})" style="
+            cursor:pointer; padding:6px 8px; margin-top:4px;
+            border:1px solid ${selPkg===pi?'var(--wine)':'var(--beige-dark)'};
+            background:${selPkg===pi?'rgba(107,39,55,0.08)':'var(--cream)'};
+            display:flex; justify-content:space-between; align-items:center;">
+            <span style="font-family:'DM Sans',sans-serif;font-size:0.8rem;color:${selPkg===pi?'var(--wine)':'var(--black)'};">${p.name}</span>
+            <span style="font-family:'DM Sans',sans-serif;font-size:0.8rem;color:var(--gold);font-weight:500;">${p.price.toLocaleString('vi-VN')}đ</span>
+          </div>
+        `).join('')}
+      </div>`;
+    }
+
     return `<div onclick="toggleRoomSelect('${r.key}')" style="
       cursor:${isClosed?'not-allowed':'pointer'};
       border:1px solid ${isSelected?'var(--wine)':'var(--beige-dark)'};
@@ -1165,9 +1199,10 @@ function renderRoomSelectGrid() {
       opacity:${isClosed?0.5:1}; position:relative;">
       <div style="font-family:'Montserrat',sans-serif;font-size:8px;letter-spacing:2px;color:var(--gray);margin-bottom:4px;">${r.label}</div>
       <div style="font-family:'Italiana',serif;font-size:1rem;color:${isSelected?'var(--wine)':'var(--black)'};">${r.name}</div>
-      <div style="font-family:'Montserrat',sans-serif;font-size:9px;color:var(--gold);margin-top:4px;">${r.price.toLocaleString('vi-VN')}đ</div>
+      <div style="font-family:'Montserrat',sans-serif;font-size:9px;color:var(--gold);margin-top:4px;">${displayPrice}</div>
       <div style="font-family:'Montserrat',sans-serif;font-size:8px;color:var(--gray);margin-top:3px;">${isClosed?'⛔ Đóng':`${confirmed.length} đang chờ`}</div>
       ${isSelected?'<div style="position:absolute;top:6px;right:8px;color:var(--wine);font-size:12px;">✓</div>':''}
+      ${pkgHtml}
     </div>`;
   }).join('');
 }
@@ -1175,11 +1210,42 @@ function renderRoomSelectGrid() {
 window.toggleRoomSelect = function(roomKey) {
   const ri = ROOMS.findIndex(r => r.key === roomKey);
   if(state.rooms[ri].closed) return;
-  if(selectedRooms.has(roomKey)) selectedRooms.delete(roomKey);
-  else selectedRooms.add(roomKey);
+  if(selectedRooms.has(roomKey)) {
+    selectedRooms.delete(roomKey);
+    delete selectedPackages[roomKey];
+  } else {
+    selectedRooms.add(roomKey);
+    // Auto-select first package for self booths
+    const r = ROOMS[ri];
+    if(r.type === 'self' && r.packages && r.packages.length > 1) {
+      selectedPackages[roomKey] = 0;
+    }
+  }
   renderRoomSelectGrid();
   updatePriceSummary();
 };
+
+window.selectPackage = function(roomKey, pkgIndex) {
+  selectedPackages[roomKey] = pkgIndex;
+  renderRoomSelectGrid();
+  updatePriceSummary();
+};
+
+function getRoomPrice(roomKey) {
+  const r = ROOMS.find(x => x.key === roomKey);
+  if(r.type === 'self' && r.packages && r.packages.length > 1 && selectedPackages[roomKey] != null) {
+    return r.packages[selectedPackages[roomKey]].price;
+  }
+  return r.price;
+}
+
+function getRoomPackageName(roomKey) {
+  const r = ROOMS.find(x => x.key === roomKey);
+  if(r.type === 'self' && r.packages && r.packages.length > 1 && selectedPackages[roomKey] != null) {
+    return r.packages[selectedPackages[roomKey]].name;
+  }
+  return null;
+}
 
 function updatePriceSummary() {
   const summaryEl = document.getElementById('price-summary');
@@ -1191,10 +1257,13 @@ function updatePriceSummary() {
   let total = 0;
   linesEl.innerHTML = [...selectedRooms].map(rk => {
     const r = ROOMS.find(x => x.key === rk);
-    total += r.price;
+    const price = getRoomPrice(rk);
+    const pkgName = getRoomPackageName(rk);
+    total += price;
+    const label = pkgName ? `${r.label} – ${pkgName}` : `${r.label} – ${r.name}`;
     return `<div style="display:flex;justify-content:space-between;margin-bottom:6px;">
-      <span style="font-family:'Montserrat',sans-serif;font-size:9px;color:var(--gray);">${r.label} – ${r.name}</span>
-      <span style="font-family:'Montserrat',sans-serif;font-size:9px;color:var(--black);">${r.price.toLocaleString('vi-VN')}đ</span>
+      <span style="font-family:'Montserrat',sans-serif;font-size:9px;color:var(--gray);">${label}</span>
+      <span style="font-family:'Montserrat',sans-serif;font-size:9px;color:var(--black);">${price.toLocaleString('vi-VN')}đ</span>
     </div>`;
   }).join('');
   totalEl.textContent = total.toLocaleString('vi-VN') + 'đ';
@@ -1210,6 +1279,13 @@ window.bookQueue = async function() {
   if(!name) { msgEl.innerHTML='<div class="msg msg-error">Vui lòng nhập họ tên.</div>'; return; }
   if(!phone||phone.length<8) { msgEl.innerHTML='<div class="msg msg-error">Vui lòng nhập số điện thoại hợp lệ.</div>'; return; }
   if(selectedRooms.size === 0) { msgEl.innerHTML='<div class="msg msg-error">Vui lòng chọn ít nhất một phòng.</div>'; return; }
+  // Validate package selection for self booths
+  for(const rk of selectedRooms) {
+    const r = ROOMS.find(x => x.key === rk);
+    if(r.type === 'self' && r.packages && r.packages.length > 1 && selectedPackages[rk] == null) {
+      msgEl.innerHTML='<div class="msg msg-error">Vui lòng chọn gói cho ' + r.label + '.</div>'; return;
+    }
+  }
   const payMethod = document.getElementById('book-payment').value;
   if(!payMethod) { msgEl.innerHTML='<div class="msg msg-error">Vui lòng chọn hình thức thanh toán.</div>'; return; }
 
@@ -1232,7 +1308,7 @@ window.bookQueue = async function() {
   setLoading(true);
 
   try {
-    const totalPrice = [...selectedRooms].reduce((sum, rk) => sum + (ROOMS.find(r=>r.key===rk).price||0), 0);
+    const totalPrice = [...selectedRooms].reduce((sum, rk) => sum + getRoomPrice(rk), 0);
     const roomsArr = [...selectedRooms];
     const bookingId = `b${Date.now()}`;
     const pendingContainer = document.getElementById('tickets-pending-container');
@@ -1249,7 +1325,7 @@ window.bookQueue = async function() {
         <div class="ticket-label">đăng ký thành công</div>
         <div style="font-size:2.5rem;margin:8px 0;">⏳</div>
         <div class="ticket-name">${name}</div>
-        <div class="ticket-room">${roomsArr.map(rk=>ROOMS.find(r=>r.key===rk).label).join(' + ')}</div>
+        <div class="ticket-room">${roomsArr.map(rk=>{const r=ROOMS.find(x=>x.key===rk);const pkg=getRoomPackageName(rk);return pkg?`${r.label} (${pkg})`:r.label;}).join(' + ')}</div>
         <div style="font-family:'Montserrat',sans-serif;font-size:9px;letter-spacing:2px;color:var(--gold);margin-top:6px;">Tổng: ${totalPrice.toLocaleString('vi-VN')}đ</div>
         <div style="font-family:'Montserrat',sans-serif;font-size:9px;letter-spacing:2px;color:var(--gray);margin-top:4px;">${payMethod==='cash'?'💵 Tiền mặt':'📱 Chuyển khoản'}</div>
         <hr class="ticket-divider"/>
@@ -1263,12 +1339,15 @@ window.bookQueue = async function() {
     for(const rk of roomsArr) {
       const ri = ROOMS.findIndex(r => r.key === rk);
       const id = `${bookingId}_${rk}`;
+      const pkgName = getRoomPackageName(rk);
+      const entryPrice = getRoomPrice(rk);
       const entry = {
         id, num: 0, name, phone,
         time: new Date().toLocaleTimeString('vi-VN'),
         order: Date.now(),
         payment: payMethod,
-        price: ROOMS[ri].price,
+        price: entryPrice,
+        packageName: pkgName || '',
         totalPrice,
         bookedRooms: roomsArr.join(','),
         status: 'pending'
@@ -1781,7 +1860,25 @@ function renderSettings() {
   if(!el) return;
   el.innerHTML = `
     <div style="font-family:'Montserrat',sans-serif;font-size:9px;letter-spacing:3px;color:var(--gray);margin-bottom:16px;text-transform:uppercase;">Tên & Giá Từng Phòng</div>
-    ${ROOMS.map((r,i) => `
+    ${ROOMS.map((r,i) => {
+      const hasPkgs = r.type === 'self' && r.packages && r.packages.length > 1;
+      const pkgsHtml = hasPkgs ? `
+        <div style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--beige-dark);">
+          <div style="font-family:'Montserrat',sans-serif;font-size:8px;letter-spacing:2px;color:var(--wine);margin-bottom:8px;">GÓI DỊCH VỤ</div>
+          ${r.packages.map((p, pi) => `
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px;">
+              <div>
+                <label>Tên gói ${pi+1}</label>
+                <input type="text" id="set-pkg-name-${r.key}-${pi}" value="${p.name}" style="width:100%;padding:10px 12px;font-family:'Montserrat',sans-serif;background:var(--cream);border:1px solid var(--beige-dark);color:var(--black);outline:none;"/>
+              </div>
+              <div>
+                <label>Giá gói ${pi+1} (VNĐ)</label>
+                <input type="number" id="set-pkg-price-${r.key}-${pi}" value="${p.price}" style="width:100%;padding:10px 12px;font-family:'Montserrat',sans-serif;background:var(--cream);border:1px solid var(--beige-dark);color:var(--black);outline:none;"/>
+              </div>
+            </div>
+          `).join('')}
+        </div>` : '';
+      return `
       <div style="border:1px solid var(--beige-dark);padding:16px 20px;margin-bottom:10px;background:var(--beige);">
         <div style="font-family:'Montserrat',sans-serif;font-size:9px;letter-spacing:2px;color:var(--gray);margin-bottom:10px;">${r.label}</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
@@ -1790,12 +1887,13 @@ function renderSettings() {
             <input type="text" id="set-name-${r.key}" value="${r.name}" style="width:100%;padding:10px 12px;font-family:'Montserrat',sans-serif;background:var(--cream);border:1px solid var(--beige-dark);color:var(--black);outline:none;"/>
           </div>
           <div>
-            <label>Giá (VNĐ)</label>
+            <label>Giá ${hasPkgs ? '(mặc định)' : ''} (VNĐ)</label>
             <input type="number" id="set-price-${r.key}" value="${r.price}" style="width:100%;padding:10px 12px;font-family:'Montserrat',sans-serif;background:var(--cream);border:1px solid var(--beige-dark);color:var(--black);outline:none;"/>
           </div>
         </div>
-      </div>
-    `).join('')}
+        ${pkgsHtml}
+      </div>`;
+    }).join('')}
 
     <div style="font-family:'Montserrat',sans-serif;font-size:9px;letter-spacing:3px;color:var(--gray);margin:20px 0 12px;text-transform:uppercase;">Tên Studio</div>
     <input type="text" id="set-studio-name" value="${state.settings && state.settings.studioName ? state.settings.studioName : 'Studio'}" style="width:100%;padding:12px 16px;font-family:'Montserrat',sans-serif;background:var(--beige);border:1px solid var(--beige-dark);color:var(--black);outline:none;margin-bottom:20px;"/>
@@ -1833,6 +1931,13 @@ window.saveSettings = async function() {
         label: r.label,
         price: parseInt(document.getElementById(`set-price-${r.key}`).value) || 0,
       };
+      // Save packages for self booths
+      if(r.type === 'self' && r.packages && r.packages.length > 1) {
+        roomSettings[r.key].packages = r.packages.map((p, pi) => ({
+          name: document.getElementById(`set-pkg-name-${r.key}-${pi}`).value.trim() || p.name,
+          price: parseInt(document.getElementById(`set-pkg-price-${r.key}-${pi}`).value) || 0,
+        }));
+      }
     }
 
     const updates = {
